@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>동팜 농구 랭킹 & 배팅</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --card: #181b22;
+      --line: #2a2f3a;
+      --text: #f3f5f8;
+      --muted: #9aa3b2;
+      --accent: #ff7a1a;
+      --ok: #22c55e;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+    }
+    .wrap { max-width: 720px; margin: 0 auto; }
+    h1 { margin: 0 0 4px; font-size: 22px; }
+    .sub { color: var(--muted); font-size: 13px; margin-bottom: 14px; }
+    .badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: rgba(255, 122, 26, 0.16);
+      color: var(--accent);
+      margin-left: 6px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    h2 { margin: 0 0 10px; font-size: 16px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+    input, select, button {
+      background: #11141a;
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 9px 11px;
+      font-size: 14px;
+    }
+    input, select { flex: 1; min-width: 110px; }
+    button {
+      background: var(--accent);
+      border: none;
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.secondary { background: #262b36; }
+    button.ok { background: var(--ok); color: #08130b; }
+    button.danger { background: var(--danger); }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { padding: 8px 6px; border-bottom: 1px solid var(--line); text-align: left; }
+    th { color: var(--muted); font-weight: 600; }
+    .bet-item {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px;
+      margin-bottom: 8px;
+    }
+    .muted { color: var(--muted); font-size: 12px; }
+    .admin-only { display: none; }
+    body.is-admin .admin-only { display: block; }
+    .admin-only.row { display: none; }
+    body.is-admin .admin-only.row { display: flex; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>동팜 농구 랭킹 & 배팅 <span id="modeBadge" class="badge">관전 모드</span></h1>
+    <div class="sub" id="statusText">Firestore 연결 중...</div>
+
+    <!-- 랭킹 -->
+    <div class="card">
+      <h2>선수 랭킹 (포인트)</h2>
+      <table>
+        <thead>
+          <tr><th>#</th><th>이름</th><th>포인트</th><th>전적(승-패)</th></tr>
+        </thead>
+        <tbody id="rankingBody"></tbody>
+      </table>
+
+      <div class="admin-only row" style="margin-top: 12px;">
+        <input id="playerName" placeholder="새 선수 이름" />
+        <input id="playerPoints" type="number" placeholder="초기 포인트 (예: 1000)" value="1000" />
+        <button id="addPlayerBtn">선수 추가</button>
+      </div>
+    </div>
+
+    <!-- 배팅 참여 -->
+    <div class="card">
+      <h2>배팅 참여</h2>
+      <div class="row">
+        <select id="betMatchSelect"></select>
+        <select id="betPlayerSelect"></select>
+        <select id="betSideSelect">
+          <option value="A">A팀 승</option>
+          <option value="B">B팀 승</option>
+        </select>
+        <input id="betAmount" type="number" min="10" step="10" placeholder="금액" value="100" />
+        <button id="placeBetBtn">배팅하기</button>
+      </div>
+      <div class="muted">※ 테스트 모드 기준입니다. 실제 포인트 차감/정산은 관리자 정산 시 반영됩니다.</div>
+    </div>
+
+    <!-- 관리자 경기 생성 -->
+    <div class="card admin-only">
+      <h2>관리자: 새 경기 만들기</h2>
+      <div class="row">
+        <input id="teamA" placeholder="A팀 이름" />
+        <input id="teamB" placeholder="B팀 이름" />
+        <button id="createMatchBtn">경기 등록</button>
+      </div>
+    </div>
+
+    <!-- 진행 중 / 완료 경기 -->
+    <div class="card">
+      <h2>경기 목록</h2>
+      <div id="matchesList"></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+    import {
+      getFirestore, collection, doc, addDoc, setDoc, updateDoc,
+      onSnapshot, query, orderBy, getDocs, runTransaction
+    } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+    // Firebase 콘솔 -> 프로젝트 설정 -> 내 앱에서 복사한 값으로 교체하세요.
+    const FIREBASE_CONFIG = {
+      apiKey: "YOUR_API_KEY",
+      authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+      projectId: "YOUR_PROJECT_ID",
+      storageBucket: "YOUR_PROJECT_ID.appspot.com",
+      messagingSenderId: "YOUR_SENDER_ID",
+      appId: "YOUR_APP_ID"
+    };
+
+    const ADMIN_KEY = "1234";
+    const params = new URLSearchParams(location.search);
+    const isAdmin = params.get("admin") === ADMIN_KEY;
+
+    if (isAdmin) {
+      document.body.classList.add("is-admin");
+      document.getElementById("modeBadge").textContent = "관리자 모드";
+    }
+
+    const app = initializeApp(FIREBASE_CONFIG);
+    const db = getFirestore(app);
+
+    const statusText = document.getElementById("statusText");
+    const rankingBody = document.getElementById("rankingBody");
+    const matchesList = document.getElementById("matchesList");
+    const betMatchSelect = document.getElementById("betMatchSelect");
+    const betPlayerSelect = document.getElementById("betPlayerSelect");
+
+    let players = [];
+    let matches = [];
+
+    function renderPlayers() {
+      const sorted = [...players].sort((a, b) => (b.points || 0) - (a.points || 0));
+      rankingBody.innerHTML = sorted.map((p, i) => `
+        <tr>
+          <td>${i + 1}</td>
+          <td>${escapeHtml(p.name)}</td>
+          <td><strong>${p.points ?? 0}</strong></td>
+          <td>${p.wins ?? 0}승 - ${p.losses ?? 0}패</td>
+        </tr>
+      `).join("") || `<tr><td colspan="4" class="muted">등록된 선수가 없습니다.</td></tr>`;
+
+      betPlayerSelect.innerHTML = sorted.map(p =>
+        `<option value="${p.id}">${escapeHtml(p.name)} (${p.points ?? 0}p)</option>`
+      ).join("");
+    }
+
+    function renderMatches() {
+      const openMatches = matches.filter(m => m.status === "open");
+      betMatchSelect.innerHTML = openMatches.map(m =>
+        `<option value="${m.id}">${escapeHtml(m.teamA)} vs ${escapeHtml(m.teamB)}</option>`
+      ).join("") || `<option value="">진행 중인 경기 없음</option>`;
+
+      matchesList.innerHTML = matches.map(m => {
+        const bets = m.bets || [];
+        const totalA = bets.filter(b => b.side === "A").reduce((s, b) => s + b.amount, 0);
+        const totalB = bets.filter(b => b.side === "B").reduce((s, b) => s + b.amount, 0);
+        return `
+          <div class="bet-item">
+            <div><strong>${escapeHtml(m.teamA)}</strong> vs <strong>${escapeHtml(m.teamB)}</strong>
+              <span class="muted">(${m.status === "open" ? "배팅중" : `종료: ${m.winner}팀 승`})</span>
+            </div>
+            <div class="muted">총 배팅: A ${totalA}p / B ${totalB}p (참여 ${bets.length}건)</div>
+            ${isAdmin && m.status === "open" ? `
+              <div class="row" style="margin-top:8px;">
+                <button class="ok" data-settle="${m.id}" data-winner="A">A팀 승 정산</button>
+                <button class="ok" data-settle="${m.id}" data-winner="B">B팀 승 정산</button>
+              </div>
+            ` : ""}
+          </div>
+        `;
+      }).join("") || `<div class="muted">아직 경기가 없습니다.</div>`;
+
+      matchesList.querySelectorAll("[data-settle]").forEach(btn => {
+        btn.addEventListener("click", () => settleMatch(btn.dataset.settle, btn.dataset.winner));
+      });
+    }
+
+    function escapeHtml(str = "") {
+      return String(str).replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    // 선수 추가
+    document.getElementById("addPlayerBtn")?.addEventListener("click", async () => {
+      if (!isAdmin) return;
+      const name = document.getElementById("playerName").value.trim();
+      const points = Number(document.getElementById("playerPoints").value) || 0;
+      if (!name) return alert("선수 이름을 입력하세요.");
+      await addDoc(collection(db, "players"), { name, points, wins: 0, losses: 0 });
+      document.getElementById("playerName").value = "";
+    });
+
+    // 경기 생성
+    document.getElementById("createMatchBtn")?.addEventListener("click", async () => {
+      if (!isAdmin) return;
+      const teamA = document.getElementById("teamA").value.trim();
+      const teamB = document.getElementById("teamB").value.trim();
+      if (!teamA || !teamB) return alert("A팀, B팀 이름을 모두 입력하세요.");
+      await addDoc(collection(db, "matches"), {
+        teamA, teamB, status: "open", bets: [], createdAt: Date.now()
+      });
+      document.getElementById("teamA").value = "";
+      document.getElementById("teamB").value = "";
+    });
+
+    // 배팅하기
+    document.getElementById("placeBetBtn")?.addEventListener("click", async () => {
+      const matchId = betMatchSelect.value;
+      const playerId = betPlayerSelect.value;
+      const side = document.getElementById("betSideSelect").value;
+      const amount = Number(document.getElementById("betAmount").value);
+
+      if (!matchId || !playerId) return alert("경기와 선수를 선택하세요.");
+      if (!amount || amount <= 0) return alert("올바른 배팅 금액을 입력하세요.");
+
+      const player = players.find(p => p.id === playerId);
+      const match = matches.find(m => m.id === matchId);
+      if (!player || !match) return;
+
+      const nextBets = [...(match.bets || []), {
+        playerId,
+        playerName: player.name,
+        side,
+        amount
+      }];
+      await updateDoc(doc(db, "matches", matchId), { bets: nextBets });
+      alert("배팅이 등록되었습니다.");
+    });
+
+    // 경기 정산 (간단 균등/비율 분배 예시)
+    async function settleMatch(matchId, winner) {
+      if (!isAdmin) return;
+      const match = matches.find(m => m.id === matchId);
+      if (!match || match.status !== "open") return;
+
+      const bets = match.bets || [];
+      const totalPool = bets.reduce((s, b) => s + b.amount, 0);
+      const winners = bets.filter(b => b.side === winner);
+      const winnerPool = winners.reduce((s, b) => s + b.amount, 0);
+
+      for (const b of bets) {
+        const pRef = doc(db, "players", b.playerId);
+        const current = players.find(p => p.id === b.playerId);
+        if (!current) continue;
+
+        let delta = -b.amount;
+        let winInc = 0;
+        let lossInc = 0;
+
+        if (b.side === winner) {
+          const payout = winnerPool > 0 ? Math.round((b.amount / winnerPool) * totalPool) : b.amount;
+          delta = payout - b.amount;
+          winInc = 1;
+        } else {
+          lossInc = 1;
+        }
+
+        await updateDoc(pRef, {
+          points: Math.max(0, (current.points || 0) + delta),
+          wins: (current.wins || 0) + winInc,
+          losses: (current.losses || 0) + lossInc
+        });
+      }
+
+      await updateDoc(doc(db, "matches", matchId), { status: "settled", winner });
+      alert(`${winner}팀 승리 정산 완료!`);
+    }
+
+    
+    // 실시간 구독
+    onSnapshot(collection(db, "players"), snap => {
+      players = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      statusText.textContent = "Firestore 실시간 연결됨";
+      renderPlayers();
+    }, err => {
+      statusText.textContent = "연결 오류: Firebase 설정을 확인하세요.";
+      console.error(err);
+    });
+
+    onSnapshot(query(collection(db, "matches"), orderBy("createdAt", "desc")), snap => {
+      matches = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      renderMatches();
+    });
+  </script>
+</body>
+</html>
